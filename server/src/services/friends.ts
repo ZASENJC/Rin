@@ -251,13 +251,16 @@ export function FriendService(): Hono {
     return app;
 }
 
+const FRIEND_CHECK_TIMEOUT_MS = 10_000;
+const FRIEND_CHECK_CONCURRENCY = 5;
+
 export async function friendCrontab(
-    env: Env,
-    ctx: ExecutionContext,
+    _env: Env,
+    _ctx: ExecutionContext,
     db: DB,
-    cache: CacheImpl,
+    _cache: CacheImpl,
     serverConfig: CacheImpl,
-    clientConfig: CacheImpl
+    _clientConfig: CacheImpl
 ) {
     const enable = await serverConfig.getOrDefault('friend_crontab', true);
     const ua = await serverConfig.get('friend_ua') || 'Rin-Check/0.1.0';
@@ -269,32 +272,51 @@ export async function friendCrontab(
     
     const friend_list = await db.query.friends.findMany();
     console.info(`total friends: ${friend_list.length}`);
+    if (friend_list.length === 0) {
+        return;
+    }
     
     let health = 0;
     let unhealthy = 0;
-    
-    for (const friend of friend_list) {
+
+    async function checkFriend(friend: (typeof friend_list)[number]) {
         console.info(`checking ${friend.name}: ${friend.url}`);
+        let nextHealth = "";
         try {
             const response = await fetch(new Request(friend.url, { 
                 method: 'GET', 
-                headers: { 'User-Agent': ua } 
+                headers: { 'User-Agent': ua },
+                redirect: 'follow',
+                signal: AbortSignal.timeout(FRIEND_CHECK_TIMEOUT_MS),
             }));
+            await response.body?.cancel().catch(() => {});
             console.info(`response status: ${response.status}`);
-            console.info(`response statusText: ${response.statusText}`);
             
             if (response.ok) {
-                ctx.waitUntil(db.update(schema.friends).set({ health: "" }).where(eq(schema.friends.id, friend.id)));
+                nextHealth = "";
                 health++;
             } else {
-                ctx.waitUntil(db.update(schema.friends).set({ health: `${response.status}` }).where(eq(schema.friends.id, friend.id)));
+                nextHealth = `${response.status}`;
                 unhealthy++;
             }
         } catch (e: any) {
-            console.error(e.message);
-            ctx.waitUntil(db.update(schema.friends).set({ health: e.message }).where(eq(schema.friends.id, friend.id)));
+            const message = e?.name === 'TimeoutError' ? 'timeout' : (e?.message || String(e));
+            console.error(`friend check failed for ${friend.url}: ${message}`);
+            nextHealth = message.slice(0, 200);
             unhealthy++;
         }
+
+        if (nextHealth !== (friend.health ?? "")) {
+            try {
+                await db.update(schema.friends).set({ health: nextHealth }).where(eq(schema.friends.id, friend.id));
+            } catch (dbErr: any) {
+                console.error(`friend health DB update failed for id=${friend.id}:`, dbErr?.message || dbErr);
+            }
+        }
+    }
+
+    for (let i = 0; i < friend_list.length; i += FRIEND_CHECK_CONCURRENCY) {
+        await Promise.allSettled(friend_list.slice(i, i + FRIEND_CHECK_CONCURRENCY).map(checkFriend));
     }
     
     console.info(`update friends health done. Total: ${health + unhealthy}, Healthy: ${health}, Unhealthy: ${unhealthy}`);

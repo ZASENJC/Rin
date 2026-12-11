@@ -56,4 +56,16 @@ describe("handleFetch", () => {
     expect(new URL(getAppFetch.mock.calls[0][0].url).pathname).toBe("/blob/images/test.txt");
     expect(getAppFetch.mock.calls[0][2]).toBe(executionContext);
   });
+
+  it("redirects legacy /sub/rss.xml feed URLs to /rss.xml", async () => {
+    const { handleFetch } = await import("../fetch-handler");
+    const response = await handleFetch(
+      new Request("https://qunq.de/sub/rss.xml"),
+      {} as unknown as Env,
+    );
+
+    expect(response.status).toBe(301);
+    expect(response.headers.get("location")).toBe("https://qunq.de/rss.xml");
+    expect(getAppFetch).toHaveBeenCalledTimes(0);
+  });
 });

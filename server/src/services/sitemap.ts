@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import type { AppContext, DB } from "../core/hono-types";
 import { feedHashtags, feeds, friends, hashtags, moments } from "../db/schema";
 import { path_join } from "../utils/path";
-import { getStorageObject, putStorageObjectAtKey } from "../utils/storage";
+import { getStorageObject, headStorageObject, putStorageObjectAtKey } from "../utils/storage";
 
 const SITEMAP_CACHE_FOLDER = "cache/";
 const SITEMAP_CONTENT_TYPE = "application/xml; charset=utf-8";
@@ -212,28 +212,76 @@ export function SitemapService(): Hono {
   return app;
 }
 
+type CronStateStore = {
+  get(key: string): Promise<any>;
+  set(key: string, value: any, save?: boolean): Promise<void>;
+};
+
+async function hashText(content: string): Promise<string> {
+  const bytes = new TextEncoder().encode(content);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 // 定时任务：预生成 sitemap.xml 与 robots.txt 并写入存储桶（与 rssCrontab 同构）
-export async function sitemapCrontab(env: Env, db: DB) {
+export async function sitemapCrontab(env: Env, db: DB, stateStore?: CronStateStore) {
   if (!hasConfiguredBaseUrl(env)) {
     console.log("[Sitemap] Skipping pre-generation because FRONTEND_URL is not configured");
     return;
   }
 
   const folder = env.S3_CACHE_FOLDER || SITEMAP_CACHE_FOLDER;
+  let xml: string;
+  let robots: string;
 
   try {
-    const xml = await generateSitemapXml(env, db);
+    xml = await generateSitemapXml(env, db);
+    robots = generateRobotsTxt(env);
+  } catch (e: any) {
+    console.error(`[Sitemap] Failed to generate sitemap/robots: ${e?.message || e}`);
+    return;
+  }
+
+  let fingerprint: string | undefined;
+  if (stateStore) {
+    try {
+      fingerprint = await hashText(`${xml}\n---\n${robots}`);
+      const previous = await stateStore.get("sitemap.fingerprint");
+      if (previous === fingerprint) {
+        const [hasSitemap, hasRobots] = await Promise.all([
+          headStorageObject(env, path_join(folder, "sitemap.xml")).catch(() => null),
+          headStorageObject(env, path_join(folder, "robots.txt")).catch(() => null),
+        ]);
+        if (hasSitemap && hasRobots) {
+          console.log("[Sitemap] Unchanged and cached files exist, skipping storage write");
+          return;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[Sitemap] Fingerprint check failed, proceeding with write:", e?.message || e);
+    }
+  }
+
+  let allSaved = true;
+  try {
     await putStorageObjectAtKey(env, path_join(folder, "sitemap.xml"), xml, "application/xml");
     console.log("[Sitemap] Saved sitemap.xml to storage");
   } catch (e: any) {
-    console.error(`[Sitemap] Failed to save sitemap.xml: ${e?.message}`);
+    allSaved = false;
+    console.error(`[Sitemap] Failed to save sitemap.xml: ${e?.message || e}`);
   }
 
   try {
-    const robots = generateRobotsTxt(env);
     await putStorageObjectAtKey(env, path_join(folder, "robots.txt"), robots, "text/plain");
     console.log("[Sitemap] Saved robots.txt to storage");
   } catch (e: any) {
-    console.error(`[Sitemap] Failed to save robots.txt: ${e?.message}`);
+    allSaved = false;
+    console.error(`[Sitemap] Failed to save robots.txt: ${e?.message || e}`);
+  }
+
+  if (allSaved && stateStore && fingerprint) {
+    await stateStore.set("sitemap.fingerprint", fingerprint).catch((e: any) => {
+      console.warn("[Sitemap] Failed to persist fingerprint:", e?.message || e);
+    });
   }
 }

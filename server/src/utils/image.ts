@@ -29,11 +29,18 @@ export function parseImageMetadataFromUrl(url?: string | null) {
     };
 }
 
+function stripCodeBlocks(content: string) {
+    return content
+        .replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "$1")
+        .replace(/`[^`\n]+`/g, "");
+}
+
 export function listMarkdownImageUrls(content: string) {
+    const cleaned = stripCodeBlocks(content);
     const imagePattern = /!\[.*?\]\((\S+?)(?:\s+"[^"]*")?\)/g;
     const matches: string[] = [];
 
-    for (const match of content.matchAll(imagePattern)) {
+    for (const match of cleaned.matchAll(imagePattern)) {
         if (match[1]) {
             matches.push(match[1]);
         }
@@ -43,10 +50,11 @@ export function listMarkdownImageUrls(content: string) {
 }
 
 export function listHtmlImageUrls(content: string) {
+    const cleaned = stripCodeBlocks(content);
     const imagePattern = /<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
     const matches: string[] = [];
 
-    for (const match of content.matchAll(imagePattern)) {
+    for (const match of cleaned.matchAll(imagePattern)) {
         if (match[1]) {
             matches.push(match[1]);
         }

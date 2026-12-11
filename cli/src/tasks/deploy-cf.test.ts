@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
+  buildWranglerCustomDomainsConfig,
+  buildWranglerLimitsConfig,
   buildWranglerObservabilityConfig,
   buildWranglerQueueConfig,
   buildWranglerTriggersConfig,
@@ -50,7 +52,7 @@ describe("buildWranglerTriggersConfig", () => {
 
   it("includes cron triggers for production deploys", () => {
     expect(buildWranglerTriggersConfig(false)).toContain("[triggers]");
-    expect(buildWranglerTriggersConfig(false)).toContain('crons = ["*/20 * * * *"]');
+    expect(buildWranglerTriggersConfig(false)).toContain('crons = ["0 * * * *"]');
   });
 });
 
@@ -79,7 +81,29 @@ describe("buildWranglerObservabilityConfig", () => {
     expect(config).toContain("enabled = false");
   });
 
-  it("omits observability overrides for production deploys", () => {
-    expect(buildWranglerObservabilityConfig(false)).toBe("");
+  it("explicitly disables observability for production deploys by default", () => {
+    const config = buildWranglerObservabilityConfig(false);
+    expect(config).toContain("[observability]");
+    expect(config).toContain("enabled = false");
+  });
+});
+
+describe("buildWranglerCustomDomainsConfig", () => {
+  it("returns empty string when no domains provided", () => {
+    expect(buildWranglerCustomDomainsConfig("")).toBe("");
+  });
+
+  it("formats comma-separated custom domains", () => {
+    const config = buildWranglerCustomDomainsConfig("qunq.de, blogdev.670123.xyz");
+    expect(config).toContain('{ pattern = "qunq.de", custom_domain = true }');
+    expect(config).toContain('{ pattern = "blogdev.670123.xyz", custom_domain = true }');
+  });
+});
+
+describe("buildWranglerLimitsConfig", () => {
+  it("defaults cpu_ms to 15000", () => {
+    const config = buildWranglerLimitsConfig();
+    expect(config).toContain("[limits]");
+    expect(config).toContain("cpu_ms = 15000");
   });
 });

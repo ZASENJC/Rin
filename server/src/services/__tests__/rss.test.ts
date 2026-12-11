@@ -314,4 +314,35 @@ describe('rssCrontab', () => {
 
         expect(putCalls).toBe(0);
     });
+
+    it('skips regeneration when fingerprint and cached objects are unchanged', async () => {
+        const stored = new Map<string, string>();
+        const state = new Map<string, any>();
+        let putCalls = 0;
+
+        env = createMockEnv({
+            FRONTEND_URL: 'https://blog.example',
+            R2_BUCKET: {
+                head: async (key: string) => (stored.has(key) ? { size: 1, uploaded: new Date(), writeHttpMetadata: () => {} } : null),
+                put: async (key: string, body: string) => {
+                    putCalls += 1;
+                    stored.set(key, body);
+                    return null;
+                },
+            } as unknown as R2Bucket,
+        });
+
+        const stateStore = {
+            get: async (k: string) => state.get(k),
+            set: async (k: string, v: any) => {
+                state.set(k, v);
+            },
+        };
+
+        await rssCrontab(env, db, stateStore);
+        expect(putCalls).toBe(3);
+
+        await rssCrontab(env, db, stateStore);
+        expect(putCalls).toBe(3);
+    });
 });

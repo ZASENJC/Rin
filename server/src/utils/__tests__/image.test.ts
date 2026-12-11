@@ -81,4 +81,10 @@ describe('listContentImageUrls', () => {
             'https://example.com/html.png',
         ]);
     });
+
+    it('should ignore image tags inside fenced and inline code blocks', () => {
+        const content = '```html\n<img src="/thumb/{{img}}" />\n```\nInline `<img src="/inline.png">` text.';
+        expect(listContentImageUrls(content)).toEqual([]);
+        expect(extractImage(content)).toBeUndefined();
+    });
 });

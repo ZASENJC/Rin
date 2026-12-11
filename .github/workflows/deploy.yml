@@ -218,6 +218,12 @@ jobs:
           RSS_DESCRIPTION: ${{ vars.RSS_DESCRIPTION || '' }}
           FRONTEND_URL: ${{ vars.FRONTEND_URL || '' }}
           CACHE_STORAGE_MODE: ${{ vars.CACHE_STORAGE_MODE || 's3' }}
+          CUSTOM_DOMAINS: ${{ vars.CUSTOM_DOMAINS || '' }}
+          WORKERS_DEV: ${{ vars.WORKERS_DEV || '' }}
+          WORKER_CPU_MS: ${{ vars.WORKER_CPU_MS || '15000' }}
+          CRON_SCHEDULE: ${{ vars.CRON_SCHEDULE || '0 * * * *' }}
+          ENABLE_TASK_QUEUE: ${{ vars.ENABLE_TASK_QUEUE || 'false' }}
+          ENABLE_OBSERVABILITY: ${{ vars.ENABLE_OBSERVABILITY || 'false' }}
         run: |
           set -euo pipefail
           if [[ "${{ needs.prepare.outputs.is_production }}" == "true" ]]; then

@@ -1,6 +1,7 @@
 import { getApp } from "./app-instance";
 
 const ROOT_FEED_PATTERN = /^\/(rss\.xml|atom\.xml|rss\.json|feed\.json|feed\.xml)$/;
+const LEGACY_SUB_FEED_PATTERN = /^\/sub\/(rss\.xml|atom\.xml|rss\.json|feed\.json|feed\.xml)$/;
 const APP_PUBLIC_ROUTE_PATTERN = /^\/(favicon|favicon\.ico)(?:\/|$)/;
 // 由 Worker 直接处理的元数据路由（sitemap / robots），需在静态资源分支之前路由到 Hono 应用
 const APP_META_ROUTE_PATTERN = /^\/(sitemap\.xml|robots\.txt)$/;
@@ -70,6 +71,12 @@ export async function handleFetch(
 ): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
+
+  const legacyFeedMatch = LEGACY_SUB_FEED_PATTERN.exec(pathname);
+  if (legacyFeedMatch) {
+    const target = new URL(`/${legacyFeedMatch[1]}`, url.origin);
+    return Response.redirect(target.toString(), 301);
+  }
 
   if (isRootFeedRequest(pathname)) {
     return getApp().fetch(request, env, executionContext);

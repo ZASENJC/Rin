@@ -46,7 +46,15 @@ export const initContainerMiddleware = createMiddleware<{
 
         const db = await container.get('db', async () => profileAsync(c, "init_db", async () => {
             const schema = await import('../db/schema');
-            return drizzle(c.env.DB, { schema });
+            const rawDb = c.env.DB as D1Database & {
+                withSession?: (constraintOrBookmark?: string) => D1Database;
+            };
+            const hasAuth = Boolean(c.req.header('authorization') || getCookie(c, 'token'));
+            const isReadOnlyMethod = c.req.method === 'GET' || c.req.method === 'HEAD';
+            const d1Client = typeof rawDb?.withSession === 'function'
+                ? rawDb.withSession(isReadOnlyMethod && !hasAuth ? 'first-unconstrained' : 'first-primary')
+                : c.env.DB;
+            return drizzle(d1Client, { schema });
         }));
 
         const cache = await container.get('cache', async () => profileAsync(c, "init_cache", async () => {

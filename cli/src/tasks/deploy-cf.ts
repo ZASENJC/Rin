@@ -92,16 +92,16 @@ export function buildR2BucketInfo(r2BucketName: string, accountId: string): R2Bu
   };
 }
 
-export function buildWranglerTriggersConfig(preview = false) {
+export function buildWranglerTriggersConfig(preview = false, cronSchedule = "0 * * * *") {
   return preview
     ? ""
     : stripIndent(`
         [triggers]
-        crons = ["*/20 * * * *"]
+        crons = ["${cronSchedule}"]
       `);
 }
 
-export function buildWranglerQueueConfig(taskQueueName: string, preview = false) {
+export function buildWranglerQueueConfig(taskQueueName: string, _preview = false) {
   return stripIndent(`
     [[queues.producers]]
     binding = "TASK_QUEUE"
@@ -114,9 +114,12 @@ export function buildWranglerQueueConfig(taskQueueName: string, preview = false)
   `);
 }
 
-export function buildWranglerObservabilityConfig(preview = false) {
-  if (!preview) {
-    return "";
+export function buildWranglerObservabilityConfig(preview = false, enableObservability = false) {
+  if (!preview && !enableObservability) {
+    return stripIndent(`
+      [observability]
+      enabled = false
+    `);
   }
 
   return stripIndent(`
@@ -128,6 +131,29 @@ export function buildWranglerObservabilityConfig(preview = false) {
 
     [observability.traces]
     enabled = false
+  `);
+}
+
+export function buildWranglerCustomDomainsConfig(customDomainsRaw = "") {
+  const domains = customDomainsRaw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+
+  if (domains.length === 0) {
+    return "";
+  }
+
+  const lines = domains.map((domain) => `  { pattern = "${domain}", custom_domain = true },`);
+  return `routes = [\n${lines.join("\n")}\n]`;
+}
+
+export function buildWranglerLimitsConfig(cpuMsRaw?: string) {
+  const parsed = Number.parseInt(cpuMsRaw || "15000", 10);
+  const cpuMs = Number.isFinite(parsed) && parsed > 0 ? parsed : 15000;
+  return stripIndent(`
+    [limits]
+    cpu_ms = ${cpuMs}
   `);
 }
 
@@ -168,6 +194,20 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
   const pageSize = env("PAGE_SIZE", "5");
   const rssEnable = env("RSS_ENABLE", "false");
   const frontendUrl = env("FRONTEND_URL", "");
+  const customDomains = preview ? "" : (env("CUSTOM_DOMAINS", "") || "");
+  const cronSchedule = env("CRON_SCHEDULE", "0 * * * *") || "0 * * * *";
+  const workerCpuMs = env("WORKER_CPU_MS", "15000") || "15000";
+  const enableObservability = env("ENABLE_OBSERVABILITY", "false") === "true";
+  const enableTaskQueue = env("ENABLE_TASK_QUEUE", "false") === "true";
+  const workersDevEnv = env("WORKERS_DEV", "");
+  const workersDev = preview
+    ? true
+    : workersDevEnv === "true"
+      ? true
+      : workersDevEnv === "false" || customDomains.trim().length > 0
+        ? false
+        : true;
+  const previewUrls = preview;
 
   let finalS3Endpoint = s3Endpoint;
   let finalS3Bucket = s3Bucket;
@@ -195,13 +235,17 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
       #:schema node_modules/wrangler/config-schema.json
       name = "${workerName}"
       main = "${serverMain}"
-      compatibility_date = "2026-01-20"
+      compatibility_date = "2026-03-01"
+      workers_dev = ${workersDev}
+      preview_urls = ${previewUrls}
+      ${buildWranglerCustomDomainsConfig(customDomains)}
 
       [assets]
       directory = "./dist/client"
       binding = "ASSETS"
-      ${buildWranglerTriggersConfig(preview)}
-      ${buildWranglerObservabilityConfig(preview)}
+      ${buildWranglerLimitsConfig(workerCpuMs)}
+      ${buildWranglerTriggersConfig(preview, cronSchedule)}
+      ${buildWranglerObservabilityConfig(preview, enableObservability)}
 
       [vars]
       S3_FOLDER = "${s3Folder}"
@@ -235,12 +279,14 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
     process.exit(1);
   }
 
-  const queueCreate = await $`${bunExec} x wrangler queues create ${taskQueueName}`.quiet().nothrow();
-  if (queueCreate.exitCode !== 0 && !isQueueAlreadyPresentError(queueCreate.stderr.toString())) {
-    console.error(`Failed to create Queue "${taskQueueName}"`);
-    console.error(stripIndent(queueCreate.stdout.toString()));
-    console.error(stripIndent(queueCreate.stderr.toString()));
-    process.exit(1);
+  if (enableTaskQueue) {
+    const queueCreate = await $`${bunExec} x wrangler queues create ${taskQueueName}`.quiet().nothrow();
+    if (queueCreate.exitCode !== 0 && !isQueueAlreadyPresentError(queueCreate.stderr.toString())) {
+      console.error(`Failed to create Queue "${taskQueueName}"`);
+      console.error(stripIndent(queueCreate.stdout.toString()));
+      console.error(stripIndent(queueCreate.stderr.toString()));
+      process.exit(1);
+    }
   }
 
   const listJson = (JSON.parse(await $`${bunExec} x wrangler d1 list --json`.quiet().text()) as Array<{ name: string; uuid: string }>).find(
@@ -260,7 +306,9 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
     binding = "AI"
   `)} >> wrangler.toml`.quiet();
 
-  await $`echo ${buildWranglerQueueConfig(taskQueueName, preview)} >> wrangler.toml`.quiet();
+  if (enableTaskQueue) {
+    await $`echo ${buildWranglerQueueConfig(taskQueueName, preview)} >> wrangler.toml`.quiet();
+  }
 
   if (r2BucketName) {
     await $`echo ${stripIndent(`
@@ -298,9 +346,15 @@ export async function runCloudflareDeploy(target: "all" | "server" | "client" = 
   if (target === "server") {
     await $`${bunExec} x wrangler deploy`;
     await syncWorkerSecrets(workerName);
+    if (!preview && frontendUrl) {
+      console.log(`App URL: ${frontendUrl}`);
+    }
     return;
   }
 
   await $`${bunExec} x wrangler deploy`;
   await syncWorkerSecrets(workerName);
+  if (!preview && frontendUrl) {
+    console.log(`App URL: ${frontendUrl}`);
+  }
 }

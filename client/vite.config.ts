@@ -3,8 +3,7 @@ import react from '@vitejs/plugin-react-swc'
 import { visualizer } from "rollup-plugin-visualizer";
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
-  const isDev = mode === 'development';
+export default defineConfig(() => {
   const serverPort = Number(process.env.RIN_SERVER_PORT || "11499");
   const serverTarget = `http://127.0.0.1:${serverPort}`;
   const cacheDir = process.env.RIN_VITE_CACHE_DIR || "../.vite/client";
@@ -19,8 +18,8 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       react(),
-      // Only open visualizer in build mode
-      visualizer({ open: !isDev })
+      // Generate bundle stats only when explicitly requested
+      ...(process.env.ANALYZE === 'true' ? [visualizer({ open: false })] : [])
     ],
     server: {
       proxy: {
